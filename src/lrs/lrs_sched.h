@@ -476,6 +476,20 @@ struct lrs_dev *dev_picker(GPtrArray *devices,
                            bool is_write, const pho_req_write_t *wreq,
                            bool empty_medium, bool *one_drive_available);
 
+/**
+ * Build a DSS filter to restrict the candidate media to the libraries of
+ * the devices available to the local scheduler.
+ *
+ * @param[in] devices          Devices handled by the local scheduler
+ * @param[in] sched_ready_only Only keep the libraries of the devices which
+ *                             are ready to be scheduled
+ *
+ * @return  a JSON string to append to a media DSS filter, or NULL if no
+ *          device is available or on error, in which case the caller
+ *          builds its filter without library restriction.
+ */
+char *build_avail_libraries_filter(GPtrArray *devices, bool sched_ready_only);
+
 bool compatible_drive_exists(struct lrs_sched *sched,
                              struct media_info *pmedia,
                              struct lrs_dev **selected_devs,

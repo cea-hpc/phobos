@@ -92,6 +92,7 @@ check_SCRIPTS=acceptance.test \
               test_phobos_tape_library_test.sh \
               test_ping.test \
               test_put.test \
+              test_put_library_filter.test \
               test_raid1.test \
               test_raid4.test \
               test_rename.test \

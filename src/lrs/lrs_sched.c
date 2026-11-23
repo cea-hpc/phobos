@@ -971,6 +971,113 @@ out:
 }
 
 /**
+ * Build a DSS filter to restrict the candidate media to the libraries of
+ * the devices available to the local scheduler, so that the media of a
+ * library without any usable local drive are not listed.
+ *
+ * When sched_ready_only is set, only the libraries of the devices which
+ * are ready to be scheduled are kept: the media of the other libraries
+ * need a busy device to be freed before being loaded.
+ *
+ * The returned string looks like the following:
+ * {"$OR": [{"DSS::MDA::library": "lib1"}, {"DSS::MDA::library": "lib2"}]}
+ */
+char *build_avail_libraries_filter(GPtrArray *devices, bool sched_ready_only)
+{
+    char *lib_filter_json = NULL;
+    GPtrArray *libraries = NULL;
+    json_t *lib_filters = NULL;
+    json_t *or_filter = NULL;
+    size_t i;
+
+    libraries = g_ptr_array_new();
+    if (!libraries)
+        return NULL;
+
+    /* Build a json array to properly format library related DSS filter */
+    lib_filters = json_array();
+    if (!lib_filters) {
+        g_ptr_array_free(libraries, TRUE);
+        return NULL;
+    }
+
+    /* Build and append one filter per distinct library of the available
+     * devices
+     */
+    for (i = 0; i < devices->len; i++) {
+        struct lrs_dev *dev = g_ptr_array_index(devices, i);
+        const char *library = dev->ld_dss_dev_info->rsc.id.library;
+        json_t *lib_flt;
+        size_t j;
+
+        /* A failed, stopped or administratively locked device cannot load
+         * a medium as long as it stays in this state: exclude its library.
+         * On the contrary, a busy device may be freed later: keep its
+         * library, so that the allocation of one of its media ends in
+         * EAGAIN (the request is retried) instead of being excluded upfront.
+         */
+        if (sched_ready_only) {
+            if (!dev_is_sched_ready(dev))
+                continue;
+        } else if (dev_is_failed(dev) || !dev_is_online(dev)) {
+            continue;
+        }
+
+        for (j = 0; j < libraries->len; j++)
+            if (!strcmp(g_ptr_array_index(libraries, j), library))
+                break;
+
+        /* The library is already in the filter */
+        if (j < libraries->len)
+            continue;
+
+        g_ptr_array_add(libraries, (gpointer)library);
+
+        lib_flt = json_object();
+        if (!lib_flt)
+            GOTO(out, -ENOMEM);
+
+        if (json_object_set_new(lib_flt, "DSS::MDA::library",
+                                json_string(library))) {
+            json_decref(lib_flt);
+            GOTO(out, -ENOMEM);
+        }
+
+        if (json_array_append_new(lib_filters, lib_flt))
+            GOTO(out, -ENOMEM);
+    }
+
+    /* No available device: let the caller build its filter without library
+     * restriction
+     */
+    if (libraries->len == 0)
+        goto out;
+
+    or_filter = json_object();
+    if (!or_filter)
+        GOTO(out, -ENOMEM);
+
+    /* Do not use the _new function and decref inconditionally later */
+    if (json_object_set(or_filter, "$OR", lib_filters))
+        GOTO(out, -ENOMEM);
+
+    /* Convert to string for formatting */
+    lib_filter_json = json_dumps(or_filter, 0);
+
+out:
+    json_decref(lib_filters);
+
+    /* json_decref(NULL) is safe but not documented */
+    if (or_filter)
+        json_decref(or_filter);
+
+    /* The array only holds borrowed library names from the device info */
+    g_ptr_array_free(libraries, TRUE);
+
+    return lib_filter_json;
+}
+
+/**
  * Check if medium is already selected in request
  *
  * @param[in] medium            Medium to check
@@ -1080,42 +1187,27 @@ static bool ranking_breaks_tie(const struct media_info *curr,
 }
 
 /**
- * Get a suitable medium for a write operation.
+ * Run one media selection attempt for a write operation, with the given
+ * library restriction.
  *
- * @param[in]  sched         Current scheduler
- * @param[out] p_media       Selected medium
- * @param[in]  required_size Size of the extent to be written.
- * @param[in]  family        Medium family from which getting the medium
- * @param[in]  library       Requested library for the medium. (NULL if no
- *                           library is requested)
- * @param[in]  grouping      Requested grouping for the medium. (NULL if no
- *                           grouping is requested)
- * @param[in]  tags          Tags used to filter candidate media, the
- *                           selected medium must have all the specified tags.
- * @param[in]  reqc          Current write alloc request container
- * @param[in]  n_med         Number of request media to scan for an existing
- *                           allocation: a target with neither an allocated
- *                           medium nor an allocation device (e.g. reset
- *                           after a previous EAGAIN) is skipped
- * @param[in]  not_alloc     Index to ignore in \p reqc allocated media (can
- *                           be set to n_med or more if every already allocated
- *                           media should be taken into account)
- * @param[out] need_new_grouping Set to true if a grouping is requested and no
- *                               available medium can be found, else, set to
- *                               false
+ * The parameters and the return values match sched_select_medium().
+ *
+ * @param[in] lib_filter_json  DSS filter restricting the media to some
+ *                             libraries, NULL for no restriction.
  */
-mockable
-int sched_select_medium(struct io_scheduler *io_sched,
-                        struct media_info **p_media,
-                        size_t required_size,
-                        enum rsc_family family,
-                        const char *library,
-                        const char *grouping,
-                        const struct string_array *tags,
-                        struct req_container *reqc,
-                        size_t n_med,
-                        size_t not_alloc,
-                        bool *need_new_grouping)
+static int sched_select_medium_once(struct io_scheduler *io_sched,
+                                    struct media_info **p_media,
+                                    size_t required_size,
+                                    enum rsc_family family,
+                                    const char *library,
+                                    const char *grouping,
+                                    const struct string_array *tags,
+                                    struct req_container *reqc,
+                                    size_t n_med,
+                                    size_t not_alloc,
+                                    bool *need_new_grouping,
+                                    char *lib_filter_json,
+                                    bool last_search)
 {
     struct lock_handle *lock_handle = io_sched->io_sched_hdl->lock_handle;
     const PhoResourceId *target_med =
@@ -1180,6 +1272,7 @@ int sched_select_medium(struct io_scheduler *io_sched,
                               "  {\"DSS::MDA::adm_status\": \"%s\"},"
                               "  {\"DSS::MDA::fs_status\": \"%s\"}"
                               "  %s%s%s"
+                              "  %s%s"
                               "  %s%s%s"
                               "  %s%s"
                               "]}",
@@ -1189,6 +1282,8 @@ int sched_select_medium(struct io_scheduler *io_sched,
                               library ? ", {\"DSS::MDA::library\": \"" : "",
                               library ? library : "",
                               library ? "\"}" : "",
+                              lib_filter_json ? ", " : "",
+                              lib_filter_json ? lib_filter_json : "",
                               grouping ? ", {\"$XJSON\": "
                                          "{\"DSS::MDA::groupings\": \"" : "",
                               grouping ? grouping : "",
@@ -1211,6 +1306,7 @@ int sched_select_medium(struct io_scheduler *io_sched,
                               "    {\"DSS::MDA::fs_status\": \"%s\"}"
                               "  ]}"
                               "  %s%s%s"
+                              "  %s%s"
                               "  %s%s%s"
                               "  %s%s"
                               "]}",
@@ -1227,6 +1323,8 @@ int sched_select_medium(struct io_scheduler *io_sched,
                               library ? ", {\"DSS::MDA::library\": \"" : "",
                               library ? library : "",
                               library ? "\"}" : "",
+                              lib_filter_json ? ", " : "",
+                              lib_filter_json ? lib_filter_json : "",
                               grouping ? ", {\"$XJSON\": "
                                          "{\"DSS::MDA::groupings\": \"" : "",
                               grouping ? grouping : "",
@@ -1241,11 +1339,14 @@ int sched_select_medium(struct io_scheduler *io_sched,
     rc = dss_media_get(lock_handle->dss, &filter, &pmedia_res,
                        &mcnt, NULL);
     if (mcnt == 0) {
-        char *dump = json_dumps(filter.df_json, JSON_COMPACT);
+        if (last_search) {
+            char *dump = json_dumps(filter.df_json, JSON_COMPACT);
 
-        pho_warn("No medium found matching query: %s", dump);
-        dss_filter_free(&filter);
-        free(dump);
+            pho_warn("No medium found matching query: %s", dump);
+            dss_filter_free(&filter);
+            free(dump);
+        }
+
         if (grouping)
             *need_new_grouping = true;
 
@@ -1346,8 +1447,10 @@ int sched_select_medium(struct io_scheduler *io_sched,
     }
 
     if (avail_size < required_size) {
-        pho_warn("Available space on all media: %zd, required size : %zd",
-                 avail_size, required_size);
+        if (last_search)
+            pho_warn("Available space on all media: %zd, required size : %zd",
+                     avail_size, required_size);
+
         if (grouping)
             *need_new_grouping = true;
 
@@ -1394,6 +1497,102 @@ free_res:
     dss_res_free(pmedia_res, mcnt);
 
 err_nores:
+    return rc;
+}
+
+/**
+ * Get a suitable medium for a write operation.
+ *
+ * The tape media are first searched in the libraries of the devices which
+ * are ready to be scheduled, so that the selected medium can be loaded
+ * right away. When this first selection fails, the search is extended to
+ * every library with a local device: a medium whose library drives are
+ * all busy can then be selected, ending the allocation in EAGAIN until
+ * one of them is freed.
+ *
+ * @param[in]  io_sched      Current I/O scheduler
+ * @param[out] p_media       Selected medium
+ * @param[in]  required_size Size of the extent to be written.
+ * @param[in]  family        Medium family from which getting the medium
+ * @param[in]  library       Requested library for the medium. (NULL if no
+ *                           library is requested)
+ * @param[in]  grouping      Requested grouping for the medium. (NULL if no
+ *                           grouping is requested)
+ * @param[in]  tags          Tags used to filter candidate media, the
+ *                           selected medium must have all the specified tags.
+ * @param[in]  reqc          Current write alloc request container
+ * @param[in]  n_med         Number of request media to scan for an existing
+ *                           allocation: a target with neither an allocated
+ *                           medium nor an allocation device (e.g. reset
+ *                           after a previous EAGAIN) is skipped
+ * @param[in]  not_alloc     Index to ignore in \p reqc allocated media (can
+ *                           be set to n_med or more if every already allocated
+ *                           media should be taken into account)
+ * @param[out] need_new_grouping Set to true if a grouping is requested and no
+ *                               available medium can be found, else, set to
+ *                               false
+ */
+mockable
+int sched_select_medium(struct io_scheduler *io_sched,
+                        struct media_info **p_media,
+                        size_t required_size,
+                        enum rsc_family family,
+                        const char *library,
+                        const char *grouping,
+                        const struct string_array *tags,
+                        struct req_container *reqc,
+                        size_t n_med,
+                        size_t not_alloc,
+                        bool *need_new_grouping)
+{
+    const PhoResourceId *target_med =
+        reqc->req->walloc->media[not_alloc]->target_med;
+    GPtrArray *devices = io_sched->io_sched_hdl->global_device_list;
+    char *lib_filter_online = NULL;
+    char *lib_filter_ready = NULL;
+    int rc;
+
+    /* Restrict the media to the libraries of the devices available to this
+     * scheduler: a medium of another library could never be loaded by a
+     * local drive, and selecting it would fail the write allocation with
+     * ENODEV. When a library or a specific medium is requested, the
+     * request is explicit: the device allocation then reports whether a
+     * local device can access the medium.
+     */
+    if (family != PHO_RSC_TAPE || library != NULL || target_med != NULL)
+        return sched_select_medium_once(io_sched, p_media, required_size,
+                                        family, library, grouping, tags,
+                                        reqc, n_med, not_alloc,
+                                        need_new_grouping, NULL, true);
+
+    /* First try the libraries of the devices which are ready to be
+     * scheduled, so that the selected medium can be loaded right away.
+     */
+    lib_filter_ready = build_avail_libraries_filter(devices, true);
+    if (lib_filter_ready != NULL) {
+        rc = sched_select_medium_once(io_sched, p_media, required_size,
+                                      family, library, grouping, tags, reqc,
+                                      n_med, not_alloc, need_new_grouping,
+                                      lib_filter_ready, false);
+        if (rc == 0)
+            goto out;
+    }
+
+    /* No medium found in the libraries of the ready devices: extend the
+     * search to every library with a local device. A medium whose library
+     * drives are all busy can then be selected, ending the allocation in
+     * EAGAIN until one of them is freed.
+     */
+    lib_filter_online = build_avail_libraries_filter(devices, false);
+    rc = sched_select_medium_once(io_sched, p_media, required_size, family,
+                                  library, grouping, tags, reqc, n_med,
+                                  not_alloc, need_new_grouping,
+                                  lib_filter_online, true);
+
+out:
+    free(lib_filter_ready);
+    free(lib_filter_online);
+
     return rc;
 }
 

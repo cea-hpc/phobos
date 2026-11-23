@@ -64,6 +64,9 @@
    media tags are persisted on its xattrs, updated at each sync and unmount.
    When importing media, the tags are taken from the label file, or from
    the --tags option when it is given.
+ * The write allocation only lists the media of the libraries of the devices
+   available to the local phobosd, preferring those with a ready device,
+   so that a medium without any usable local drive is never selected.
 
 ## 3.4.1
  * Grouped read: queue preallocation has been improved to guarantee the

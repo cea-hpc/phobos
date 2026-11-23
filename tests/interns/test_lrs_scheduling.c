@@ -565,6 +565,94 @@ static void dev_picker_medium_library_mismatch(void **data)
     cleanup_device(&device);
 }
 
+/* The filter only contains the libraries of the available devices, one
+ * clause per distinct library. With sched_ready_only, a device which is
+ * online but not schedulable does not keep its library.
+ */
+static void build_avail_libraries_filter_excludes_unavailable(void **data)
+{
+    GPtrArray *devices = g_ptr_array_new();
+    struct lrs_dev device[7];
+    char *filter_json;
+    int i;
+
+    /* Two available drives in the same library: a single clause */
+    create_device(&device[0], "D0", LTO5_MODEL, NULL);
+    pho_id_name_set(&device[0].ld_dss_dev_info->rsc.id, "D0", "lib1");
+    create_device(&device[1], "D1", LTO5_MODEL, NULL);
+    pho_id_name_set(&device[1].ld_dss_dev_info->rsc.id, "D1", "lib1");
+
+    /* One available drive in another library */
+    create_device(&device[2], "D2", LTO5_MODEL, NULL);
+    pho_id_name_set(&device[2].ld_dss_dev_info->rsc.id, "D2", "lib2");
+
+    /* The only drive of this library is failed */
+    create_device(&device[3], "D3", LTO5_MODEL, NULL);
+    pho_id_name_set(&device[3].ld_dss_dev_info->rsc.id, "D3", "lib3");
+    device[3].ld_op_status = PHO_DEV_OP_ST_FAILED;
+
+    /* The only drive of this library is stopped */
+    create_device(&device[4], "D4", LTO5_MODEL, NULL);
+    pho_id_name_set(&device[4].ld_dss_dev_info->rsc.id, "D4", "lib4");
+    device[4].ld_device_thread.state = THREAD_STOPPED;
+
+    /* The only drive of this library is administratively locked */
+    create_device(&device[5], "D5", LTO5_MODEL, NULL);
+    pho_id_name_set(&device[5].ld_dss_dev_info->rsc.id, "D5", "lib5");
+    device[5].ld_dss_dev_info->rsc.adm_status = PHO_RSC_ADM_ST_LOCKED;
+
+    /* The only drive of this library is online but already scheduled */
+    create_device(&device[6], "D6", LTO5_MODEL, NULL);
+    pho_id_name_set(&device[6].ld_dss_dev_info->rsc.id, "D6", "lib6");
+    device[6].ld_ongoing_scheduled = true;
+
+    gptr_array_from_list(devices, device, 7, sizeof(device[0]));
+
+    /* The library of the scheduled device is kept without sched_ready_only
+     * only: a medium there would wait for the device to be freed.
+     */
+    filter_json = build_avail_libraries_filter(devices, false);
+    assert_non_null(filter_json);
+    assert_string_equal(filter_json,
+                        "{\"$OR\": [{\"DSS::MDA::library\": \"lib1\"}, "
+                        "{\"DSS::MDA::library\": \"lib2\"}, "
+                        "{\"DSS::MDA::library\": \"lib6\"}]}");
+    free(filter_json);
+
+    filter_json = build_avail_libraries_filter(devices, true);
+    assert_non_null(filter_json);
+    assert_string_equal(filter_json,
+                        "{\"$OR\": [{\"DSS::MDA::library\": \"lib1\"}, "
+                        "{\"DSS::MDA::library\": \"lib2\"}]}");
+    free(filter_json);
+
+    g_ptr_array_free(devices, true);
+    for (i = 0; i < 7; i++)
+        cleanup_device(&device[i]);
+}
+
+static void build_avail_libraries_filter_no_device(void **data)
+{
+    GPtrArray *devices = g_ptr_array_new();
+    struct lrs_dev device;
+    char *filter_json;
+
+    /* No device at all */
+    filter_json = build_avail_libraries_filter(devices, false);
+    assert_null(filter_json);
+
+    /* No available device */
+    create_device(&device, "D0", LTO5_MODEL, NULL);
+    device.ld_op_status = PHO_DEV_OP_ST_FAILED;
+    gptr_array_from_list(devices, &device, 1, sizeof(device));
+
+    filter_json = build_avail_libraries_filter(devices, true);
+    assert_null(filter_json);
+
+    g_ptr_array_free(devices, true);
+    cleanup_device(&device);
+}
+
 int tape_drive_compat_models(const char *tape_model, const char *drive_model,
                              bool *res)
 {
@@ -2936,6 +3024,8 @@ int main(void)
         cmocka_unit_test(dev_picker_dir_medium),
         cmocka_unit_test(dev_picker_medium_library_mismatch),
         cmocka_unit_test(compatible_drive_exists_rados_medium),
+        cmocka_unit_test(build_avail_libraries_filter_excludes_unavailable),
+        cmocka_unit_test(build_avail_libraries_filter_no_device),
     };
     const struct CMUnitTest test_walloc_request[] = {
         cmocka_unit_test(check_walloc_divergent_empty_medium),

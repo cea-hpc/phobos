@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+
+#
+#  All rights reserved (c) 2014-2026 CEA/DAM.
+#
+#  This file is part of Phobos.
+#
+#  Phobos is free software: you can redistribute it and/or modify it under
+#  the terms of the GNU Lesser General Public License as published by the
+#  Free Software Foundation, either version 2.1 of the License, or
+#  (at your option) any later version.
+#
+#  Phobos is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+#  GNU Lesser General Public License for more details.
+#
+#  You should have received a copy of the GNU Lesser General Public License
+#  along with Phobos. If not, see <http://www.gnu.org/licenses/>.
+#
+
+#
+# Integration test for the write allocation library filter.
+#
+# Two libraries, each providing a single LTO6 drive and tape, are declared.
+# The tape of the first library is filled with a first object, so that it
+# holds less free space than the empty tape of the second library and is the
+# best fit for the next write. Both drives are then emptied, and the drive of
+# the first library is locked: phobosd stops managing it, so its tape cannot
+# be loaded anymore. The next put must be allocated to the tape of the second
+# library, the only one with a locally available drive, instead of failing
+# with ENODEV on the preferred tape of the locked library.
+#
+
+test_dir=$(dirname $(readlink -e $0))
+. $test_dir/test_env.sh
+. $test_dir/test_launch_daemon.sh
+. $test_dir/setup_db.sh
+. $test_dir/tape_drive.sh
+. $test_dir/utils_generation.sh
+
+function cleanup_daemons
+{
+    waive_daemons
+    drop_tables
+    drain_all_drives
+    cleanup_test_dirs
+}
+
+function setup_daemons
+{
+    drain_all_drives
+    setup_tables
+    invoke_tlc_bis
+    invoke_daemons
+    setup_test_dirs
+}
+
+function test_put_avoids_library_without_drive
+{
+    local tape_first="$(get_tapes L6 1)"
+    local drive_first="$(get_lto_drives 6 1)"
+    local tape_second="$(get_tapes_bis L6 1)"
+    local drive_second="$(get_lto_drives_bis 6 1)"
+    local free_space_first
+    local free_space_second
+    local serial
+    local medium
+
+    # Declare one LTO6 drive and one tape in each of the two libraries
+    $phobos drive add --unlock --library legacy ${drive_first}
+    $phobos tape add -t lto6 --library legacy ${tape_first}
+    $phobos drive add --unlock --library library_bis ${drive_second}
+    $phobos tape add -t lto6 --library library_bis ${tape_second}
+
+    # A big file, so that the tape of the first library holds significantly
+    # less free space than the empty one of the second library once written,
+    # and a small file for the put that checks the medium selection.
+    dd if=/dev/urandom of="$DIR_TEST_IN/big_file" bs=10k count=1014 &>/dev/null
+    dd if=/dev/urandom of="$DIR_TEST_IN/small_file" bs=1k count=1 &>/dev/null
+
+    # Write the first object to the tape of the first library, the only
+    # formatted medium so far: it stays loaded in its drive after the put.
+    $phobos tape format --unlock ${tape_first}
+    $phobos put "$DIR_TEST_IN/big_file" first_lib_obj
+
+    # Format the tape of the second library, then empty both drives, to start
+    # the next write from a situation where no medium is loaded: it must go
+    # through the medium selection, instead of reusing a mounted medium.
+    $phobos tape format --unlock --library library_bis ${tape_second}
+    $phobos drive unload ${drive_first}
+    $phobos drive unload --library library_bis ${drive_second}
+
+    # The tape of the first library must be the preferred medium for the next
+    # write, as it holds less free space than the tape of the second library.
+    free_space_first=$($phobos tape list -o stats.phys_spc_free ${tape_first})
+    free_space_second=$($phobos tape list -o stats.phys_spc_free ${tape_second})
+    if (( free_space_first >= free_space_second )); then
+        error "The tape of the first library must have less free space than" \
+              "the one of the second library to be the preferred medium," \
+              "instead we got ${free_space_first} and ${free_space_second}"
+    fi
+
+    # Lock the only drive of the first library: phobosd stops managing it, so
+    # the medium of this library cannot be loaded anymore.
+    serial=$($phobos drive list -o name ${drive_first})
+    $phobos drive lock --wait ${serial}
+
+    # The next write must be allocated to the tape of the second library, the
+    # only one with a drive available to the local phobosd, and not fail with
+    # ENODEV on the preferred tape of the first library.
+    $phobos put "$DIR_TEST_IN/small_file" second_lib_obj
+
+    medium=$($phobos extent list -o media_name second_lib_obj)
+    if [[ "${medium}" != "['${tape_second}']" ]]; then
+        error "The write must be allocated to the tape of the second library" \
+              "${tape_second}, instead we got ${medium}"
+    fi
+}
+
+if [[ ! -w /dev/changer || ! -w /dev/changer_bis ]]; then
+    skip "Two libraries are required for this test"
+fi
+
+TESTS=("setup_daemons; test_put_avoids_library_without_drive; cleanup_daemons")
