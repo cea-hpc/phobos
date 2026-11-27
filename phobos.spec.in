@@ -211,6 +211,75 @@ ldconfig
 
 %changelog
 
+* Fri Nov 27 2026 - Patrice Lucas <patrice.lucas@cea.fr> - 3.5.0-1
+ - WARNING: the db schema moves from 3.3 to 3.5 and a migration is needed
+ - WARNING: the stats.nb_obj in media stats is changed to stats.nb_extent
+ - HSM release: add the --emergency-big-first option to phobos_hsm_release_dir
+   to release the biggest copies first, by decreasing extent size instead of
+   increasing creation time.
+ - HSM sync: add the --emergency-big-first option to phobos_hsm_sync_dir, to
+   check the extents of the time window by decreasing size instead of
+   increasing creation time, so that the biggest objects are synced first.
+ - HSM sync: add the max_synced_extent_count_per_device parameter to limit
+   the number of extents synced per dir device and per execution, the
+   remaining ones being postponed to the next executions.
+ - HSM sync: add the max_synced_object_bytes_per_device parameter to limit
+   the total size of the objects synced per dir device and per execution.
+ - HSM release: a warning is now logged when a dir device does not hold
+   enough releasable data to get back under its lower release threshold.
+ - API: add phobos_get_cfg_val() to the store API, to read the value of a
+   configuration parameter in a given section.
+ - CLI: add the "phobos config get" command to read the value of a configuration
+   parameter in a given section.
+ - CLI: add the "phobos lib list" command to list the tape libraries declared in
+   the configuration file.
+ - CLI: --sort and --rsort now accept several sort attributes, either
+   comma-separated or with repeated flags.
+ - CLI: Add the "phobos <media> refresh_gc_stats" command to refresh the garbage
+   collection statistics of media.
+ - CLI: add the "--version" option to the phobos command, printing the version
+   defined by configure.ac.
+ - Repack: "phobos tape repack" now targets any available tape by default,
+   preferring the used ones, to fill them up rather than to consume empty
+   tapes. The new --empty option restricts the target to an empty tape.
+ - Repack: add the --target option to "phobos tape repack", to copy the data
+   of the repacked tape to a specific tape, empty or not. For each copy of
+   the data of the repacked tape, Phobos checks that the target tape holds
+   no extent of the same copy, unless the new --ignore-check option is
+   given, which is only usable with --target.
+ - Repack: the layout-specific attributes of the copied extents (the raid4
+   chunk size for instance) are now preserved: without them, the objects
+   using layouts relying on these attributes became unreadable after a
+   repack.
+ - Repack: the space required on the target tape of a repack is now capped
+   by the physical space the data occupies on the source tape, which can be
+   less than its logical size on a filesystem compressing the data.
+ - Tape import: the tapes now get their label file at format, like the dirs,
+   and the media tags are persisted on its xattrs, updated at each sync and
+   unmount. When importing media, the tags are taken from the label file, or
+   from the --tags option when it is given.
+ - Scheduling: media ranking to orient the medium selection of the write
+   requests, enabled per family with use_media_ranking (tape only by default),
+   and a default ranking for the media added with no ranking (default_ranking).
+ - Scheduling: The write allocation only lists the media of the libraries of
+   the devices available to the local phobosd, preferring those with a ready
+   device, so that a medium without any usable local drive is never selected.
+ - Performance: the media phys_spc_free is no longer updated in the DSS at each
+   release. The scheduler reads the in-memory value of loaded media,
+   and the final value is saved in the DSS at medium unload and at LRS
+   stop.
+ - Performance: the LRS responses are now sent as soon as they are produced by
+   the scheduler and device threads, instead of waiting up to 100 ms for the
+   communication thread to poll again.
+ - Bugfix: fix a phobosd hang, line losses and rstrip() UB on non-UTF-8 LTFS
+   command output (e.g. VTL tape attributes), now read raw and logged as valid
+   UTF-8.
+ - Bugfix: fix a crash of phobos_get and phobos_put when the initialization of
+   the posix reader or writer fails (e.g. when the process runs out of file
+   descriptors and the dup of the transfer fd fails): the error was silently
+   overwritten and the transfer started on a destroyed data processor,
+   dereferencing a NULL private_reader/private_writer.
+
 * Fri Oct 09 2026 - Patrice Lucas <patrice.lucas@cea.fr> - 3.4.1-1
  - Grouped read: queue preallocation has been improved to guarantee the
    use of media already present and available.
