@@ -4,6 +4,9 @@
  * lrs: add the sync_idle_ms parameter to synchronize a medium as soon as
    no release was received for that delay, instead of waiting for
    sync_time_ms.
+ * lrs: a write allocation that only its requester could unblock now
+   answers -ENODEV instead of being retried forever: a repack on a single
+   drive fails instead of hanging.
 
 ## 3.5.0
  * WARNING: the db schema moves from 3.3 to 3.5 and a migration is needed

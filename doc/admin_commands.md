@@ -122,7 +122,10 @@ You can provide tags to define the target tape:
 phobos tape repack --tags repack_target 073200L6
 ```
 
-The repack operation is available for tapes only.
+The repack operation is available for tapes only. It holds the source and
+the target tapes at the same time, which requires at least two drives
+available to the phobosd: with a single drive, the target allocation now
+fails with an explicit error instead of hanging forever.
 
 # Listing resources
 Any device or media can be listed using the 'list' operation. For instance,

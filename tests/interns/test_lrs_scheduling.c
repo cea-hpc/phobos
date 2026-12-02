@@ -540,6 +540,73 @@ static void compatible_drive_exists_rados_medium(void **data)
     cleanup_device(&device[1]);
 }
 
+/* With prevent_duplicate, a drive only busy with the IOs of the
+ * allocation requester is not compatible with its next allocation: only
+ * the requester could free it, and it is blocked waiting for the answer.
+ * This is the single-drive repack: the read allocation of the source
+ * saturates the only drive, and the write allocation of the target must
+ * fail instead of being retried forever.
+ */
+static void compatible_drive_exists_requester_ongoing_io(void **data)
+{
+    struct lrs_sched sched;
+    GPtrArray *devices = g_ptr_array_new();
+    struct media_info medium;
+    struct lrs_dev device;
+
+    create_device(&device, "D1", LTO5_MODEL, NULL);
+    create_medium(&medium, "T1");
+
+    gptr_array_from_list(devices, &device, 1, sizeof(device));
+
+    memset(&sched, 0, sizeof(sched));
+    sched.family = PHO_RSC_TAPE;
+    sched.devices.ldh_devices = devices;
+
+    /* the single drive is compatible with the target medium when idle */
+    assert_true(compatible_drive_exists(&sched, &medium, NULL, 0, 0,
+                                        true, 42));
+
+    /* and when it is full of another client's IO, which that client
+     * will release
+     */
+    g_hash_table_insert(device.ld_ongoing_io, GINT_TO_POINTER(1), NULL);
+    assert_true(compatible_drive_exists(&sched, &medium, NULL, 0, 0,
+                                        true, 42));
+
+    /* but not when it is full of the requester's own IO */
+    g_hash_table_remove(device.ld_ongoing_io, GINT_TO_POINTER(1));
+    g_hash_table_insert(device.ld_ongoing_io, GINT_TO_POINTER(42), NULL);
+    assert_false(compatible_drive_exists(&sched, &medium, NULL, 0, 0,
+                                         true, 42));
+
+    /* the same when the requester's IO waits for the medium sync */
+    move_ongoing_io(device.ld_ongoing_io,
+                    device.ld_ongoing_partial_io_waiting_sync, 42);
+    assert_false(compatible_drive_exists(&sched, &medium, NULL, 0, 0,
+                                         true, 42));
+
+    /* a drive shared with another client's IO can be freed by it: it is
+     * compatible again
+     */
+    g_hash_table_insert(device.ld_ongoing_io, GINT_TO_POINTER(1), NULL);
+    assert_true(compatible_drive_exists(&sched, &medium, NULL, 0, 0,
+                                        true, 42));
+
+    /* without prevent_duplicate (pipelined put, copy, rebuild), a drive
+     * busy with the requester's IO stays compatible: the requester is not
+     * blocked on this allocation and will release it
+     */
+    g_hash_table_remove(device.ld_ongoing_io, GINT_TO_POINTER(1));
+    move_ongoing_io(device.ld_ongoing_partial_io_waiting_sync,
+                    device.ld_ongoing_io, 42);
+    assert_true(compatible_drive_exists(&sched, &medium, NULL, 0, 0,
+                                        false, 42));
+
+    g_ptr_array_free(devices, true);
+    cleanup_device(&device);
+}
+
 /* A medium can only be accessed by a device of the same library. */
 static void dev_picker_medium_library_mismatch(void **data)
 {
@@ -3024,6 +3091,7 @@ int main(void)
         cmocka_unit_test(dev_picker_dir_medium),
         cmocka_unit_test(dev_picker_medium_library_mismatch),
         cmocka_unit_test(compatible_drive_exists_rados_medium),
+        cmocka_unit_test(compatible_drive_exists_requester_ongoing_io),
         cmocka_unit_test(build_avail_libraries_filter_excludes_unavailable),
         cmocka_unit_test(build_avail_libraries_filter_no_device),
     };

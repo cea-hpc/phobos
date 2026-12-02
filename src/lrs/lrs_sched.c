@@ -1950,6 +1950,42 @@ device_select_func_t get_dev_policy(void)
 }
 
 /**
+ * Return true if all the ongoing IOs of the device belong to the given
+ * socket.
+ *
+ * A device only busy with the IOs of the allocation requester can only be
+ * freed by the requester itself, which is precisely blocked waiting for
+ * the answer of the allocation asking for it.
+ *
+ * The caller must hold lrs_dev::ld_mutex.
+ *
+ * @param[in] dev       Device to check.
+ * @param[in] socket_id Socket of the allocation requester.
+ */
+static bool dev_ongoing_io_all_from_socket(struct lrs_dev *dev, int socket_id)
+{
+    bool all_from_socket = true;
+    GList *socket_list;
+    GList *item;
+
+    socket_list = g_hash_table_get_keys(dev->ld_ongoing_io);
+    socket_list = g_list_concat(
+        socket_list,
+        g_hash_table_get_keys(dev->ld_ongoing_partial_io_waiting_sync));
+
+    for (item = socket_list; item != NULL; item = item->next) {
+        if (GPOINTER_TO_INT(item->data) != socket_id) {
+            all_from_socket = false;
+            break;
+        }
+    }
+
+    g_list_free(socket_list);
+
+    return all_from_socket;
+}
+
+/**
  * Return true if at least one compatible drive is found.
  *
  * The found compatible drive should be not failed, not locked by
@@ -1964,8 +2000,10 @@ device_select_func_t get_dev_policy(void)
  * @param[in] not_selected    Index to ignore from selected_devs (can be set to
  *                            n_selected_devs or more if all selected_devs
  *                            should be taken into account)
- * @param[in] prevent_duplicate Check the allocation requester of the medium.
- * @param[in] allocation_seeker Allocation requester.
+ * @param[in] prevent_duplicate Exclude the drives only the allocation
+ *                              requester could free: the ones working for
+ *                              it, and the ones only busy with its IOs.
+ * @param[in] allocation_requester Allocation requester.
  * @return                    True if one compatible drive is found, else false.
  */
 bool compatible_drive_exists(struct lrs_sched *sched,
@@ -1986,9 +2024,30 @@ bool compatible_drive_exists(struct lrs_sched *sched,
             !thread_is_running(&dev->ld_device_thread))
             continue;
 
-        if (prevent_duplicate && dev->ld_sub_request != NULL &&
-            dev->ld_sub_request->reqc->socket_id == allocation_requester)
-            continue;
+        /* A device working for the requester, or only busy with its IOs,
+         * can only be freed by the requester itself, which is precisely
+         * blocked waiting for the answer of this allocation.
+         * ld_sub_request and the ongoing IO tables are modified by the
+         * device thread under ld_mutex.
+         */
+        if (prevent_duplicate) {
+            bool only_requester_could_free = false;
+
+            MUTEX_LOCK(&dev->ld_mutex);
+
+            if (dev->ld_sub_request != NULL &&
+                dev->ld_sub_request->reqc->socket_id == allocation_requester)
+                only_requester_could_free = true;
+
+            if (dev_is_full_ongoing_io(dev) &&
+                dev_ongoing_io_all_from_socket(dev, allocation_requester))
+                only_requester_could_free = true;
+
+            MUTEX_UNLOCK(&dev->ld_mutex);
+
+            if (only_requester_could_free)
+                continue;
+        }
 
         /* check the device is not already selected */
         for (j = 0; j < n_selected_devs; ++j) {

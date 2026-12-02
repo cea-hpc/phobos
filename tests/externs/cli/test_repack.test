@@ -883,6 +883,41 @@ EOF
     done
 }
 
+function single_drive_setup
+{
+    setup
+
+    export drives="$(get_lto_drives 5 1)"
+    export media="$(get_tapes L5 2 | nodeset -e)"
+    export medium_origin="$(echo $media | cut -d' ' -f1)"
+    export medium_target="$(echo $media | cut -d' ' -f2)"
+
+    $phobos drive add --unlock $drives
+    $phobos tape add -t lto5 $medium_origin
+    $phobos tape format --unlock $medium_origin
+
+    $phobos put /etc/hosts oid-repack-single-drive
+
+    $phobos tape add -t lto5 $medium_target
+    $phobos tape format --unlock $medium_target
+}
+
+function test_single_drive_repack
+{
+    local ENODEV=19
+    local rc=0
+
+    # The single drive is held by the read allocation of the source: the
+    # target allocation must fail with ENODEV instead of waiting forever
+    # for a drive only the repack itself can release.
+    timeout 300 $valg_phobos tape repack $medium_origin || rc=$?
+    if [ $rc -ne $ENODEV ]; then
+        error "repack with a single drive should fail with ENODEV"
+    fi
+
+    return 0
+}
+
 if [[ ! -w /dev/changer ]]; then
     skip "Library required for this test"
 fi
@@ -904,4 +939,5 @@ TESTS=("tape_setup;test_simple_repack tape;tape_cleanup"
        "tape_setup;test_tags_empty_repack;tape_cleanup"
        "tape_setup bis;test_simple_repack_library_bis;tape_cleanup"
        "tape_setup bis;test_used_repack_library_bis;tape_cleanup"
-       "tape_setup;test_repack_order_ctime tape;tape_cleanup")
+       "tape_setup;test_repack_order_ctime tape;tape_cleanup"
+       "single_drive_setup;test_single_drive_repack;tape_cleanup")

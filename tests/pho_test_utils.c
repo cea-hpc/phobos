@@ -108,6 +108,7 @@ void create_device(struct lrs_dev *dev, char *path, char *model,
 
     dev->ld_dss_dev_info = xcalloc(1, sizeof(*dev->ld_dss_dev_info));
 
+    pthread_mutex_init(&dev->ld_mutex, NULL);
     dev->ld_ongoing_io = g_hash_table_new_full(g_direct_hash, g_direct_equal,
                                                NULL, g_free);
     dev->ld_ongoing_partial_io_waiting_sync =
@@ -141,6 +142,7 @@ void cleanup_device(struct lrs_dev *dev)
     g_hash_table_unref(dev->ld_ongoing_io);
     g_hash_table_unref(dev->ld_ongoing_partial_io_waiting_sync);
     g_ptr_array_free(dev->ld_sync_params.tosync_array, true);
+    pthread_mutex_destroy(&dev->ld_mutex);
 }
 
 void medium_set_tags(struct media_info *medium,
