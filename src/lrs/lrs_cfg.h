@@ -39,6 +39,7 @@ enum pho_cfg_params_lrs {
     PHO_CFG_LRS_server_socket,
     PHO_CFG_LRS_lock_file,
     PHO_CFG_LRS_sync_time_ms,
+    PHO_CFG_LRS_sync_idle_ms,
     PHO_CFG_LRS_sync_nb_req,
     PHO_CFG_LRS_sync_wsize_kb,
     PHO_CFG_LRS_max_health,
@@ -62,6 +63,17 @@ extern const struct pho_config_item cfg_lrs[];
  *                         -errno on failure.
  */
 int get_cfg_sync_time_ms_value(enum rsc_family family,
+                               struct timespec *threshold);
+
+/**
+ * Getter of inactivity time threshold value for a given family.
+ *
+ * @param[in]   family      Targeted family.
+ * @param[out]  threshold   Returned threshold value.
+ * @return                  0 on success,
+ *                         -errno on failure.
+ */
+int get_cfg_sync_idle_ms_value(enum rsc_family family,
                                struct timespec *threshold);
 
 /**

@@ -64,6 +64,11 @@ const struct pho_config_item cfg_lrs[] = {
         .name    = "sync_time_ms",
         .value   = "tape=10000,dir=10,rados_pool=10"
     },
+    [PHO_CFG_LRS_sync_idle_ms] = {
+        .section = "lrs",
+        .name    = "sync_idle_ms",
+        .value   = "tape=0,dir=0,rados_pool=0"
+    },
     [PHO_CFG_LRS_sync_nb_req] = {
         .section = "lrs",
         .name    = "sync_nb_req",
@@ -131,19 +136,21 @@ static int _get_unsigned_long_from_string(const char *value,
     return 0;
 }
 
-int get_cfg_sync_time_ms_value(enum rsc_family family,
-                               struct timespec *threshold)
+static int _get_cfg_ms_threshold_value(enum pho_cfg_params_lrs param,
+                                       enum rsc_family family,
+                                       struct timespec *threshold)
 {
     unsigned long num_milliseconds;
     char *value;
     int rc;
 
-    rc = PHO_CFG_GET_SUBSTRING_VALUE(cfg_lrs, PHO_CFG_LRS, sync_time_ms,
-                                     family, &value);
+    rc = _pho_cfg_get_substring_value(PHO_CFG_LRS_FIRST, PHO_CFG_LRS_LAST,
+                                      param, cfg_lrs, family, &value);
     if (rc)
         return rc;
 
-    rc = _get_unsigned_long_from_string(value, 0, ULONG_MAX, &num_milliseconds);
+    rc = _get_unsigned_long_from_string(value, 0, ULONG_MAX,
+                                        &num_milliseconds);
     free(value);
     if (rc)
         return rc;
@@ -152,6 +159,20 @@ int get_cfg_sync_time_ms_value(enum rsc_family family,
     threshold->tv_nsec = (num_milliseconds % 1000) * 1000000;
 
     return 0;
+}
+
+int get_cfg_sync_time_ms_value(enum rsc_family family,
+                               struct timespec *threshold)
+{
+    return _get_cfg_ms_threshold_value(PHO_CFG_LRS_sync_time_ms, family,
+                                       threshold);
+}
+
+int get_cfg_sync_idle_ms_value(enum rsc_family family,
+                               struct timespec *threshold)
+{
+    return _get_cfg_ms_threshold_value(PHO_CFG_LRS_sync_idle_ms, family,
+                                       threshold);
 }
 
 int get_cfg_sync_nb_req_value(enum rsc_family family, unsigned int *threshold)

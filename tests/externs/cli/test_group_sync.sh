@@ -215,6 +215,38 @@ function test_sync_group_time
     cleanup
 }
 
+function test_sync_group_idle
+{
+    local families=$1
+
+    export PHOBOS_LRS_sync_time_ms="dir=60000,tape=60000"
+    export PHOBOS_LRS_sync_idle_ms="dir=5000,tape=5000"
+    export PHOBOS_LRS_sync_nb_req="dir=1024,tape=1024"
+    export PHOBOS_LRS_sync_wsize_kb="dir=1000000000,tape=1000000000"
+    setup
+
+    for family in ${families}; do
+        ${phobos} put --family ${family} /etc/hosts \
+                                         test_sync_group_idle_${family} &
+        pid=$!
+        sleep ${WAIT_PUT_S}
+        if (! ps --pid $pid); then
+            error "With an idle threshold of 5s, first ${family} put" \
+                  "should be stuck."
+        fi
+
+        # give the idle threshold time to trigger the sync and end the put
+        sleep 8
+
+        if (ps --pid $pid); then
+            error "With an idle threshold of 5s, first ${family} put" \
+                  "should be ended once no release was received for 5s."
+        fi
+    done
+
+    cleanup
+}
+
 if [[ -w /dev/changer ]]; then
     families="dir tape"
     export PHOBOS_LRS_families="dir,tape"
@@ -227,5 +259,6 @@ test_sync_no_group ${families}
 test_sync_group_nb_req ${families}
 test_sync_group_written_size ${families}
 test_sync_group_time ${families}
+test_sync_group_idle ${families}
 
 trap - EXIT

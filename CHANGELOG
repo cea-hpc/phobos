@@ -1,5 +1,10 @@
 # CHANGELOG UPDATES
 
+## Next
+ * lrs: add the sync_idle_ms parameter to synchronize a medium as soon as
+   no release was received for that delay, instead of waiting for
+   sync_time_ms.
+
 ## 3.5.0
  * WARNING: the db schema moves from 3.3 to 3.5 and a migration is needed
  * WARNING: the stats.nb_obj in media stats is changed to stats.nb_extent

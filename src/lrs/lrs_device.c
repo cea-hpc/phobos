@@ -92,6 +92,10 @@ int lrs_dev_hdl_init(struct lrs_dev_hdl *handle, enum rsc_family family)
     if (rc)
         return rc;
 
+    rc = get_cfg_sync_idle_ms_value(family, &handle->sync_idle_ms);
+    if (rc)
+        return rc;
+
     rc = get_cfg_sync_nb_req_value(family, &handle->sync_nb_req);
     if (rc)
         return rc;
@@ -582,6 +586,8 @@ static void sync_params_init(struct sync_params *params)
     params->tosync_array = g_ptr_array_new();
     params->oldest_tosync.tv_sec = 0;
     params->oldest_tosync.tv_nsec = 0;
+    params->newest_tosync.tv_sec = 0;
+    params->newest_tosync.tv_nsec = 0;
     params->tosync_size = 0;
     params->tosync_nb_extents = 0;
     params->groupings_to_update = false;
@@ -592,9 +598,20 @@ static const struct timespec MINSLEEP = {
     .tv_nsec = 10000000, /* 10 ms */
 };
 
+/* Whether the inactivity threshold is configured for \p handle: a zero value
+ * disables the criterion.
+ */
+static bool sync_idle_threshold_set(const struct lrs_dev_hdl *handle)
+{
+    return handle->sync_idle_ms.tv_sec != 0 ||
+           handle->sync_idle_ms.tv_nsec != 0;
+}
+
 static int compute_wakeup_date(struct lrs_dev *dev, struct timespec *date)
 {
     struct timespec *oldest_tosync = &dev->ld_sync_params.oldest_tosync;
+    struct timespec *newest_tosync = &dev->ld_sync_params.newest_tosync;
+    struct timespec idle_wakeup;
     struct timespec diff;
     struct timespec now;
     int rc;
@@ -607,6 +624,17 @@ static int compute_wakeup_date(struct lrs_dev *dev, struct timespec *date)
         *date = add_timespec(&now, &dev->ld_handle->sync_time_ms);
     } else {
         *date = add_timespec(oldest_tosync, &dev->ld_handle->sync_time_ms);
+
+        /* Wake up at the inactivity deadline too, to synchronize as soon
+         * as no release was received for sync_idle_ms, without waiting
+         * for sync_time_ms on the oldest pending release.
+         */
+        if (sync_idle_threshold_set(dev->ld_handle)) {
+            idle_wakeup = add_timespec(newest_tosync,
+                                       &dev->ld_handle->sync_idle_ms);
+            if (cmp_timespec(&idle_wakeup, date) == -1)
+                *date = idle_wakeup;
+        }
 
         diff = diff_timespec(date, &now);
         if (cmp_timespec(&diff, &MINSLEEP) == -1)
@@ -764,6 +792,8 @@ static void flush_and_reset_tosync(struct lrs_dev *dev, int rc)
     dev->ld_sync_params.tosync_nb_extents = 0;
     dev->ld_sync_params.oldest_tosync.tv_sec = 0;
     dev->ld_sync_params.oldest_tosync.tv_nsec = 0;
+    dev->ld_sync_params.newest_tosync.tv_sec = 0;
+    dev->ld_sync_params.newest_tosync.tv_nsec = 0;
     dev->ld_sync_params.groupings_to_update = false;
     dev->ld_needs_sync = false;
     dev->ld_sync_blocking = false;
@@ -787,6 +817,14 @@ static inline void update_oldest_tosync(struct timespec *oldest_to_update,
     if ((oldest_to_update->tv_sec == 0 && oldest_to_update->tv_nsec == 0) ||
         is_older_or_equal(candidate, *oldest_to_update))
         *oldest_to_update = candidate;
+}
+
+static inline void update_newest_tosync(struct timespec *newest_to_update,
+                                        struct timespec candidate)
+{
+    if ((newest_to_update->tv_sec == 0 && newest_to_update->tv_nsec == 0) ||
+        is_older_or_equal(*newest_to_update, candidate))
+        *newest_to_update = candidate;
 }
 
 static int tosync_rc(struct req_container *reqc, int index)
@@ -825,6 +863,7 @@ void push_new_sync_to_device(struct lrs_dev *dev, struct req_container *reqc,
     sync_params->tosync_nb_extents +=
         reqc->params.release.tosync_media[medium_index].nb_extents_written;
     update_oldest_tosync(&sync_params->oldest_tosync, reqc->received_at);
+    update_newest_tosync(&sync_params->newest_tosync, reqc->received_at);
 
     /* Update statistics */
     set_tosync_stats(&dev->stats, sync_params);
@@ -845,25 +884,27 @@ void push_new_sync_to_device(struct lrs_dev *dev, struct req_container *reqc,
 }
 
 /**
- * update the dev->ld_sync_params.oldest_tosync by scrolling the tosync_array
+ * update the dev->ld_sync_params.oldest_tosync and newest_tosync by scrolling
+ * the tosync_array
  *
  * This function must be called with a lock on \p dev .
  */
-static void update_queue_oldest_tosync(struct lrs_dev *dev)
+static void update_queue_tosync_dates(struct lrs_dev *dev)
 {
     GPtrArray *tosync_array = dev->ld_sync_params.tosync_array;
     guint i;
 
-    if (tosync_array->len == 0) {
-        dev->ld_sync_params.oldest_tosync.tv_sec = 0;
-        dev->ld_sync_params.oldest_tosync.tv_nsec = 0;
-        return;
-    }
+    dev->ld_sync_params.oldest_tosync.tv_sec = 0;
+    dev->ld_sync_params.oldest_tosync.tv_nsec = 0;
+    dev->ld_sync_params.newest_tosync.tv_sec = 0;
+    dev->ld_sync_params.newest_tosync.tv_nsec = 0;
 
     for (i = 0; i < tosync_array->len; i++) {
         struct sub_request *req_tosync = tosync_array->pdata[i];
 
         update_oldest_tosync(&dev->ld_sync_params.oldest_tosync,
+                             req_tosync->reqc->received_at);
+        update_newest_tosync(&dev->ld_sync_params.newest_tosync,
                              req_tosync->reqc->received_at);
     }
 }
@@ -872,7 +913,7 @@ static void update_queue_oldest_tosync(struct lrs_dev *dev)
 static void remove_canceled_sync(struct lrs_dev *dev)
 {
     GPtrArray *tosync_array = dev->ld_sync_params.tosync_array;
-    bool need_oldest_update = false;
+    bool need_dates_update = false;
     int i;
 
     MUTEX_LOCK(&dev->ld_mutex);
@@ -895,7 +936,7 @@ static void remove_canceled_sync(struct lrs_dev *dev)
                 tosync_medium->nb_extents_written;
             dev->ld_sync_params.tosync_size -= tosync_medium->written_size;
 
-            need_oldest_update = true;
+            need_dates_update = true;
 
             tosync_medium->status = SUB_REQUEST_CANCEL;
             is_tosync_ended = is_request_tosync_ended(req_tosync->reqc);
@@ -914,8 +955,8 @@ static void remove_canceled_sync(struct lrs_dev *dev)
             sub_request_free(req_tosync);
     }
 
-    if (need_oldest_update)
-        update_queue_oldest_tosync(dev);
+    if (need_dates_update)
+        update_queue_tosync_dates(dev);
 
     /* Update statistics */
     set_tosync_stats(&dev->stats, &dev->ld_sync_params);
@@ -937,6 +978,9 @@ static void check_needs_sync(struct lrs_dev_hdl *handle, struct lrs_dev *dev)
                  (tosync_array->len >= handle->sync_nb_req ||
                   is_past(add_timespec(&sync_params->oldest_tosync,
                                        &handle->sync_time_ms)) ||
+                  (sync_idle_threshold_set(handle) &&
+                   is_past(add_timespec(&sync_params->newest_tosync,
+                                        &handle->sync_idle_ms))) ||
                   sync_params->tosync_size >= handle->sync_wsize_kb);
 
     /* A partial release requires an immediate sync, so that the client can

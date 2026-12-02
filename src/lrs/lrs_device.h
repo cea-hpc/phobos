@@ -56,6 +56,9 @@ struct lrs_dev_hdl {
     struct timespec sync_time_ms;  /**< Time threshold for medium
                                      *  synchronization
                                      */
+    struct timespec sync_idle_ms;  /**< Inactivity time threshold for medium
+                                     *  synchronization
+                                     */
     unsigned int    sync_nb_req;   /**< Number of requests
                                      *  threshold for medium
                                      *  synchronization
@@ -183,6 +186,9 @@ struct sync_params {
                                       *  set
                                       */
     struct timespec  oldest_tosync; /**< oldest release request in
+                                      *  \p tosync_array
+                                      */
+    struct timespec  newest_tosync; /**< newest release request in
                                       *  \p tosync_array
                                       */
     size_t           tosync_size;   /**< total size of release requests in

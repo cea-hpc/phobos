@@ -138,6 +138,7 @@ static void test_dev_init(void **data)
     int rc;
 
     set_sync_params(1001, 3, 20);
+    set_sync_param("PHOBOS_LRS_sync_idle_ms", 501);
 
     rc = lrs_dev_hdl_init(&dev_handle, PHO_RSC_DIR);
     assert_return_code(rc, -rc);
@@ -150,6 +151,9 @@ static void test_dev_init(void **data)
 
     assert_int_equal(dev_handle.sync_nb_req, 3);
     assert_int_equal(dev_handle.sync_wsize_kb, 20 * 1024);
+
+    assert_int_equal(dev_handle.sync_idle_ms.tv_sec, 0);
+    assert_int_equal(dev_handle.sync_idle_ms.tv_nsec, 501000000);
 
     lrs_dev_hdl_fini(&dev_handle);
 }

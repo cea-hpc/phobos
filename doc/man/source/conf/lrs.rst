@@ -163,7 +163,7 @@ Thresholds for synchronization mechanism
 Phobos has a synchronization mechanism to keep its file system up to date. At
 the end of an I/O operation, the LRS receives a release request telling
 it to perform a synchronization. To avoid triggering a synchronization every
-time a release request is received, three thresholds have been introduced to
+time a release request is received, four thresholds have been introduced to
 determine when synchronization should occur. Each family in Phobos has its own
 thresholds.
 
@@ -190,6 +190,8 @@ Example:
 
 The **sync_time_ms** parameter defines the maximum time (in milliseconds) a
 request can remain released without being secured by a synchronization.
+The threshold applies to the oldest pending release: it is reached even when
+releases keep arriving, unlike the inactivity threshold **sync_idle_ms**.
 Its value must be specified as a comma-separated list of "key=value" pairs.
 The value for each family must be between **0** and **2^64**.
 
@@ -202,6 +204,30 @@ Example:
 
     [lrs]
     sync_time_ms = tape=10000,dir=10,rados_pool=10
+
+*sync_idle_ms*
+~~~~~~~~~~~~~~
+
+The **sync_idle_ms** parameter defines the inactivity time (in milliseconds)
+that triggers a synchronization: as soon as no release was received for that
+long, the synchronization runs, without waiting for **sync_time_ms**.
+Its value must be specified as a comma-separated list of "key=value" pairs.
+The value for each family must be between **0** and **2^64**.
+
+**0**, the default, disables this criterion. For the parameter to be taken
+into account, its value must be lower than **sync_time_ms**: otherwise, the
+oldest pending release always reaches **sync_time_ms** first, which triggers
+the synchronization.
+
+If this parameter is not specified, Phobos defaults to the following:
+**sync_idle_ms = tape=0,dir=0,rados_pool=0**.
+
+Example:
+
+.. code:: ini
+
+    [lrs]
+    sync_idle_ms = tape=2000,dir=0,rados_pool=0
 
 *sync_wsize_kb*
 ~~~~~~~~~~~~~~~
